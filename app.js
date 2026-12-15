@@ -13,8 +13,7 @@ const el = (name, text, className) => {
   return element;
 };
 
-function displayText(text) {
-  const gender = $('gender').value;
+function displayText(text, gender = $('gender').value) {
   if (!gender || !/\{[MF]#/.test(text)) return text;
   return text.replace(/^#/, '').replace(/\{([MF])#([^{}]*)\}/g,
     (_, variant, phrase) => variant === gender ? phrase : '');
@@ -85,7 +84,7 @@ function parseQuest(raw) {
           }
           const role = key(item?.role);
           if (role) speakers.add(role);
-          const lines = values(item?.text).map(line => ({ text: plain(line?.text), next: key(line?.next) }));
+          const lines = values(item?.text).map(line => ({ raw: key(line?.text), text: plain(line?.text), next: key(line?.next) }));
           nodes.set(id, { role, lines, choice: item?.type === 'MultiDialog' || lines.length > 1 });
         }
         const uid = JSON.stringify([key(data.info?.id),key(chapter.id),key(step.id),key(task.initDialog)]);
@@ -145,7 +144,7 @@ function showScene(scene, target = '', resume = false) {
   const fromList = $('read').hidden;
   if (fromList) switchPage('read');
   current = scene;
-  selections = target ? choicesTo(scene, target) : new Map();
+  selections = target ? choicesTo(scene, target) : new Map(state.paths?.[scene.uid] || []);
   const reachable = selections !== null;
   selections ??= new Map();
   focused = target;
@@ -448,6 +447,9 @@ function recordVisit() {
   state.last = current.uid;
   state.recent = [current.uid,...state.recent.filter(id=>id!==current.uid)].slice(0,100);
   state.branch = [...selections];
+  state.paths ??= {};
+  if (state.branch.length) state.paths[current.uid] = state.branch;
+  else delete state.paths[current.uid];
   saveState();
 }
 
@@ -489,6 +491,7 @@ function showList() {
     button.setAttribute('aria-pressed', String(button.dataset.list === listType));
   }
   const keys = listType === 'notes' ? Object.keys(state.notes).reverse() : state[listType];
+  $('stars-text').hidden = listType !== 'stars' || !state.stars.length;
   $('saved-count').textContent = keys.length + '場面' + (listType==='recent' ? '（最近開いた順・最大100件）' : '');
   $('saved-list').replaceChildren();
   for (const uid of keys) {
@@ -668,11 +671,19 @@ function validateBackup(backup) {
   verify(prefs.notes && typeof prefs.notes === 'object' && !Array.isArray(prefs.notes));
   for (const [uid,note] of Object.entries(prefs.notes)) verify(scenes.has(uid) && typeof note==='string');
   verify(scenes.has(prefs.last) && Array.isArray(prefs.branch));
-  for (const pair of prefs.branch) {
-    verify(Array.isArray(pair) && pair.length===2);
-    const [id,index] = pair;
-    const node = scenes.get(prefs.last).nodes.get(id);
-    verify(node?.choice && Number.isInteger(index) && index>=0 && index<node.lines.length);
+  function verifyPath(uid,path) {
+    verify(scenes.has(uid) && Array.isArray(path));
+    for (const pair of path) {
+      verify(Array.isArray(pair) && pair.length===2);
+      const [id,index] = pair;
+      const node = scenes.get(uid).nodes.get(id);
+      verify(node?.choice && Number.isInteger(index) && index>=0 && index<node.lines.length);
+    }
+  }
+  verifyPath(prefs.last,prefs.branch);
+  if (prefs.paths !== undefined) {
+    verify(prefs.paths && typeof prefs.paths==='object' && !Array.isArray(prefs.paths));
+    for (const [uid,path] of Object.entries(prefs.paths)) verifyPath(uid,path);
   }
   return {parsed,raw,prefs};
 }
@@ -739,3 +750,291 @@ async function offlineReady() {
   }
 }
 offlineReady();
+
+// テキスト出力。記録された台詞と、経路を示す案内文は別に扱う。
+function chosenLines(scene) {
+  const picks = scene===current ? selections : new Map(state.paths?.[scene.uid] || []);
+  const rows = [], seen = new Set();
+  let id = scene.start, reason = '';
+  while (!terminal(id)) {
+    const node = scene.nodes.get(id);
+    if (!node) { reason='missing'; break; }
+    if (seen.has(id)) { reason='loop'; break; }
+    seen.add(id);
+    if (node.choice && !picks.has(id)) { reason='pending'; break; }
+    const index = node.choice ? picks.get(id) : 0;
+    const line = node.lines[index];
+    if (!line) { reason='missing'; break; }
+    rows.push({id,role:node.role,line});
+    id = line.next;
+  }
+  return {scene,rows,reason};
+}
+
+// 直線部分をまとめ、分岐や合流を番号で参照する。循環や共有の続きも一度だけ収録。
+function allLines(scene) {
+  const starts = new Set([scene.start]), incoming = new Map();
+  for (const node of scene.nodes.values()) {
+    for (const {next} of node.lines) {
+      if (terminal(next) || !scene.nodes.has(next)) continue;
+      const n = (incoming.get(next) || 0) + 1;
+      incoming.set(next,n);
+      if (node.choice || n > 1) starts.add(next);
+    }
+  }
+  for (const id of scene.nodes.keys()) if (!incoming.has(id)) starts.add(id);
+
+  const owners = new Map(), blocks = [];
+  function build(start) {
+    if (owners.has(start)) return;
+    const block = {rows:[],links:[],parents:0,children:new Set()};
+    blocks.push(block);
+    let id = start;
+    while (true) {
+      const node = scene.nodes.get(id);
+      owners.set(id,block);
+      for (const [i,line] of node.lines.entries()) {
+        block.rows.push({id,role:node.role,line,block,option:node.choice ? i+1 : 0});
+      }
+      const next = node.lines[0]?.next;
+      if (node.choice || !next || terminal(next) || starts.has(next) || owners.has(next) || !scene.nodes.has(next)) {
+        block.links = node.lines.map(line=>line.next);
+        break;
+      }
+      id = next;
+    }
+  }
+  for (const id of starts) build(id);
+  for (const id of scene.nodes.keys()) build(id);
+  for (const block of blocks) {
+    for (const id of block.links) {
+      const dest = owners.get(id);
+      if (terminal(id) || !dest || block.children.has(dest)) continue;
+      block.children.add(dest);
+      dest.parents++;
+    }
+  }
+  // 合流は原則として各経路の後に置き、周回では訪問済みの区間に戻す。
+  const order = [], queue = [owners.get(scene.start)];
+  let cursor = 0, detached = false;
+  while (order.length < blocks.length) {
+    if (cursor === queue.length) {
+      const next = blocks.find(b=>!b.num && b.reachable)
+        || blocks.find(b=>!b.num && !b.parents) || blocks.find(b=>!b.num);
+      if (!next.reachable) detached = true;
+      queue.push(next);
+    }
+    const block = queue[cursor++];
+    if (block.num) continue;
+    block.num = order.length + 1;
+    block.detached = detached;
+    order.push(block);
+    for (const dest of block.children) {
+      if (!detached) dest.reachable = true;
+      if (!--dest.parents && !dest.num) queue.push(dest);
+    }
+  }
+  const rows = order.flatMap(block=>block.rows);
+  for (const row of rows) row.dest = owners.get(row.line.next);
+  const missing = rows.some(r=>!terminal(r.line.next) && !r.dest);
+  return {scene,rows,graph:blocks.length>1 || rows.some(r=>r.option) || missing ||
+    rows.some(r=>r.dest===r.block && r.block.rows.at(-1)===r),detached,reason:missing?'missing':''};
+}
+
+const output = (() => {
+  const ui = name => $('out-'+name);
+  const dialog = $('out');
+  let groups = [], outputText = '', serial = 0;
+  const roleName = role => role || '話者表記なし';
+  function phrase(row) {
+    const mode = ui('gender').value;
+    return mode==='raw' ? row.line.raw : displayText(row.line.text,mode);
+  }
+  function checkbox(parent,value,text,checked=false,caption='') {
+    const label = el('label'), input = el('input');
+    input.type = 'checkbox';
+    input.value = value;
+    input.checked = checked;
+    const name = el('span',text);
+    if (caption) name.append(el('small',caption));
+    label.append(input,name);
+    parent.append(label);
+  }
+  function checked(id) {
+    return [...ui(id).querySelectorAll('input:checked')].map(input=>input.value);
+  }
+  function updateRoles() {
+    const old = new Set(checked('roles'));
+    const roles = new Set(groups.flatMap(group=>group.rows.map(row=>row.role)));
+    const priority = ['フリンズ','イルーガ','旅人'];
+    const sorted = [...priority.filter(r=>roles.has(r)), ...[...roles].filter(r=>!priority.includes(r)).sort((a,b)=>a.localeCompare(b,'ja'))];
+    ui('roles').replaceChildren();
+    for (const role of sorted) checkbox(ui('roles'),role,roleName(role),old.has(role));
+  }
+  function rangeOptions(keep) {
+    const rows = groups[0].rows;
+    const first = ui('first'), last = ui('last');
+    const a = keep ? first.value : '0', b = keep ? last.value : String(rows.length-1);
+    const options = rows.map((r,i)=>[i,(i+1)+' · '+r.id+' '+roleName(r.role)+'　'+phrase(r).slice(0,45)]);
+    for (const select of [first,last]) {
+      setOptions(select,options);
+      select.disabled = !rows.length;
+    }
+    first.value = a;
+    last.value = b;
+  }
+  function collect() {
+    const scope = ui('scope').value;
+    const stars = scope==='stars', range=scope==='range';
+    ui('stars').hidden = !stars;
+    ui('range').hidden = !range;
+    const mission = book.missions[current.mission];
+    const scenes = stars ? checked('favs').map(id=>book.byId.get(id))
+      : scope==='mission' ? mission.scenes : [current];
+    ui('info').textContent = stars ? 'お気に入り一覧の順に出力します。'
+      : scope==='mission' ? mission.title+' ／ '+scenes.length+'場面'
+      : current.title;
+    groups = scenes.map(ui('path').value==='all' ? allLines : chosenLines);
+    if (range) rangeOptions(false);
+    updateRoles();
+    preview();
+  }
+  function formatGroup(group,rows) {
+    const parts = [], scene = group.scene;
+    if (ui('mission').checked) parts.push('【任務】'+book.missions[scene.mission].title);
+    if (ui('scene').checked) parts.push('【場面】'+scene.title);
+    if (ui('ids').checked) parts.push('【開始ID】'+scene.start);
+    const kept = new Set(rows.map(r=>r.block));
+    let lastBlock;
+    for (const row of rows) {
+      const block = row.block;
+      if (group.graph && block!==lastBlock) {
+        parts.push('〔区間 '+block.num+(block.detached?'・開始点から未接続':'')+'〕');
+        lastBlock = block;
+      }
+      const metadata = [];
+      if (ui('ids').checked) metadata.push('['+row.id+']');
+      if (ui('names').checked && row.role) metadata.push(row.role);
+      if (row.option) metadata.push('〈選択肢 '+row.option+'〉');
+      parts.push((metadata.length ? metadata.join(' ')+'　':'')+phrase(row));
+      if (group.graph && (row.option || block.rows.at(-1)===row)) {
+        const next = row.line.next;
+        const link = terminal(next) ? '終了' : !row.dest
+          ? '接続先の記録なし'+(ui('ids').checked?' '+next:'')
+          : '区間 '+row.dest.num+(kept.has(row.dest)?'':'（出力対象外）');
+        parts.push('　→ '+link);
+      }
+    }
+    return parts.join('\n');
+  }
+  function preview() {
+    serial++;
+    const filter = ui('who').value==='pick';
+    ui('roles').hidden = !filter;
+    const roles = new Set(checked('roles'));
+    const range = ui('scope').value==='range';
+    const first = Number(ui('first').value), last = Number(ui('last').value);
+    const pieces = [], hints = [];
+    let count = 0;
+    if (ui('path').value==='all') {
+      hints.push('区間番号と矢印で分岐を示し、合流後の台詞は一度だけ収録します。');
+      if (range) hints.push('開始と終了は、出力順の番号で指定します。');
+    } else {
+      const pending = groups.filter(g=>g.reason==='pending').length;
+      if (pending) hints.push('未選択の分岐があるため、'+pending+'場面は選択肢の直前までです。続きを含めるには「すべての分岐」を選べます。');
+      if (groups.some(g=>g.reason==='loop')) hints.push('循環は一周で止めています。');
+    }
+    if (groups.some(g=>g.detached)) hints.push('開始点からたどれない記録は未接続と明記します。');
+    if (groups.some(g=>g.reason==='missing')) hints.push('続きが記録されていない箇所があります。');
+    if (ui('gender').value==='raw') hints.push('JSONの台詞を改行記号・装飾タグ・男女の記号ごと残します。');
+    if (filter) hints.push('チェックした人物の発言だけを抜粋します。');
+    ui('notice').textContent = hints.join('\n');
+    ui('notice').hidden = !hints.length;
+    for (const group of groups) {
+      const slice = range ? group.rows.slice(first,last+1) : group.rows;
+      const rows = filter ? slice.filter(r=>roles.has(r.role)) : slice;
+      if (!rows.length) continue;
+      count+=rows.length;
+      pieces.push(formatGroup(group,rows));
+    }
+    outputText = pieces.join('\n\n');
+    ui('preview').value = outputText;
+    ui('preview').scrollTop = 0;
+    ui('copy').disabled = ui('save').disabled = !outputText;
+    ui('summary').textContent = !groups.length ? 'お気に入りから場面を選んでください'
+      : range && first>last ? '終了位置を開始位置以降にしてください'
+      : filter && !roles.size ? '人物を選んでください'
+      : !outputText ? '対象の発言がありません'
+      : pieces.length+'場面 ／ '+count+'発言 ／ '+[...outputText].length.toLocaleString('ja')+'文字';
+  }
+  function open(scope) {
+    ui('scope').value = scope;
+    ui('scope').querySelector('[value=stars]').disabled = !state.stars.length;
+    ui('path').value = scope==='stars' || (!selections.size && chosenLines(current).reason==='pending') ? 'all':'chosen';
+    ui('gender').value = state.gender;
+    ui('who').value = 'all';
+    ui('roles').replaceChildren();
+    ui('favs').replaceChildren();
+    for (const uid of state.stars) {
+      const scene = book.byId.get(uid);
+      checkbox(ui('favs'),uid,scene.title,true,book.missions[scene.mission].title+' ／ '+scene.start);
+    }
+    collect();
+    dialog.showModal();
+    ui('body').scrollTop=0;
+  }
+  ui('body').addEventListener('change',event=>{
+    const target = event.target;
+    if (target===ui('scope') || target===ui('path') || ui('favs').contains(target)) {
+      if (target===ui('scope') && ['stars','mission'].includes(target.value)) ui('path').value='all';
+      collect();
+    } else {
+      if (target===ui('gender') && ui('scope').value==='range') rangeOptions(true);
+      preview();
+    }
+  });
+  for (const action of ['check','uncheck']) ui(action).onclick = ()=>{
+    for (const input of ui('favs').querySelectorAll('input')) input.checked=action==='check';
+    collect();
+  };
+  ui('close').onclick = ()=>dialog.close();
+  dialog.addEventListener('close',()=>{
+    serial++;
+    groups=[];
+    outputText=ui('preview').value='';
+    for (const id of ['first','last','favs','roles']) ui(id).replaceChildren();
+  });
+  ui('copy').onclick = async ()=>{
+    const token = serial;
+    try {
+      await navigator.clipboard.writeText(outputText);
+      if (serial===token) ui('summary').textContent = 'コピーしました';
+    } catch {
+      if (serial!==token) return;
+      const area = ui('preview');
+      area.focus();
+      area.select();
+      area.setSelectionRange(0,area.value.length);
+      let copied = false;
+      try { copied=document.execCommand('copy'); } catch {}
+      ui('summary').textContent = copied ? 'コピーしました' : 'プレビューを長押しして「すべてを選択」→「コピー」';
+    }
+  };
+  ui('save').onclick = ()=>{
+    const scope = ui('scope').value;
+    const title = scope==='stars' ? 'お気に入り' : scope==='mission' ? book.missions[current.mission].title : current.title;
+    const safe = [...title.replace(/[\\/:*?"<>|\x00-\x1f]/g,'_')].slice(0,42).join('');
+    const url = URL.createObjectURL(new Blob([outputText],{type:'text/plain;charset=utf-8'}));
+    const link = el('a');
+    link.download = '会話_'+safe+(scope==='stars'?'':'_'+current.start)+'.txt';
+    link.href=url;
+    dialog.append(link);
+    link.click();
+    link.remove();
+    setTimeout(()=>URL.revokeObjectURL(url),120000);
+    ui('summary').textContent = 'TXTが開いたら共有から「ファイルに保存」を選べます';
+  };
+  return {open};
+})();
+$('open-text').onclick = ()=>output.open('scene');
+$('stars-text').onclick = ()=>output.open('stars');

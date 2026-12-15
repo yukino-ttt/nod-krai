@@ -1,14 +1,14 @@
 'use strict';
 const root = self.registration.scope;
 const prefix = 'nod-krai:' + root + ':';
-const version = prefix + '1';
+const version = prefix + '2';
 const files = ['index.html','app.js','style.css','manifest.webmanifest','icon192.png','icon512.png','touch.png','coast.png'];
 const urls = files.map(file => new URL(file,root).href);
 
 self.addEventListener('install', event => {
   event.waitUntil(caches.open(version).then(cache =>
     cache.addAll(urls.map(url => new Request(url,{cache:'reload'})))
-  ));
+  ).then(() => self.skipWaiting()));
 });
 self.addEventListener('activate', event => {
   event.waitUntil((async () => {

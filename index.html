@@ -57,7 +57,7 @@
 </div>
 <p id="scene-note" class="quiet"></p>
 <h2 id="scene-heading" tabindex="-1"></h2>
-<div class="toolbar actions"><button id="bookmark" aria-pressed="false">☆ お気に入り</button><button id="edit" aria-expanded="false" aria-controls="notes">メモを書く</button></div>
+<div class="toolbar actions"><button id="bookmark" aria-pressed="false">☆ お気に入り</button><button id="edit" aria-expanded="false" aria-controls="notes">メモを書く</button><button id="open-text" aria-haspopup="dialog">テキスト出力</button></div>
 <div id="notes" class="panel" hidden>
 <label>この場面のメモ<textarea rows="5" id="memo" spellcheck="false" autocomplete="off" autocorrect="off" placeholder="気づいたことや、気になる会話IDなど"></textarea></label>
 <small id="note-status" role="status"></small>
@@ -82,6 +82,7 @@
 <section id="saved" hidden>
 <h2>しおり・履歴</h2>
 <div class="actions" id="lists"><button data-list="stars" aria-pressed="true">お気に入り</button> <button data-list="notes">メモ</button> <button data-list="recent">閲覧履歴</button></div>
+<button id="stars-text" aria-haspopup="dialog">お気に入りをテキスト出力</button>
 <p id="saved-count" class="quiet"></p>
 <ul class="results" id="saved-list"></ul>
 </section>
@@ -99,5 +100,64 @@
 </section>
 <footer id="offline" role="status">オフラインの準備中…</footer>
 </main>
+<dialog id="out" aria-labelledby="out-title">
+  <div class="out-bar">
+    <h2 id="out-title">テキスト出力</h2>
+    <button id="out-close" autofocus>閉じる</button>
+  </div>
+  <div id="out-body">
+    <div id="out-info" class="quiet"></div>
+    <div class="grid">
+      <label>出力範囲<select id="out-scope">
+        <option value="scene">この場面</option>
+        <option value="range">発言を指定（この場面）</option>
+        <option value="mission">この任務の全場面</option>
+        <option value="stars">お気に入りから選択</option>
+      </select></label>
+      <label>分岐<select id="out-path">
+        <option value="chosen">選択した経路のみ</option>
+        <option value="all">すべての分岐</option>
+      </select></label>
+    </div>
+    <div id="out-stars" hidden>
+      <div class="out-row"><strong>出力する場面</strong>
+        <button id="out-check">すべて選択</button><button id="out-uncheck">解除</button>
+      </div>
+      <div id="out-favs" class="out-options"></div>
+    </div>
+    <div id="out-range" class="grid" hidden>
+      <label>最初の発言<select id="out-first"></select></label>
+      <label>最後の発言<select id="out-last"></select></label>
+    </div>
+    <p class="quiet" id="out-notice"></p>
+    <div class="grid">
+      <label>旅人・原文<select id="out-gender">
+        <option value="M">空（男）</option><option value="F">蛍（女）</option>
+        <option value="">原文記号（表示用）</option><option value="raw">原文そのまま（タグ込み）</option>
+      </select></label>
+      <label>発言者<select id="out-who">
+        <option value="all">全員</option>
+        <option value="pick">人物を指定（複数可）</option>
+      </select></label>
+    </div>
+    <div id="out-roles" class="out-options" hidden></div>
+    <div class="out-row" id="out-flags">
+      <label><input type="checkbox" id="out-names" checked>発言者名</label>
+      <label><input type="checkbox" id="out-ids">会話ID</label>
+      <label><input type="checkbox" id="out-mission" checked>任務名</label>
+      <label><input type="checkbox" id="out-scene" checked>場面名</label>
+    </div>
+    <label for="out-preview"><strong>プレビュー</strong></label>
+    <textarea readonly rows="8" spellcheck="false" id="out-preview" placeholder="対象の発言がありません"></textarea>
+    <p class="quiet">プレビューの内容だけを出力します。個人メモは含みません。</p>
+  </div>
+  <div id="out-foot">
+    <div id="out-summary" role="status"></div>
+    <div class="out-row">
+      <button class="primary" id="out-copy">コピー</button>
+      <button id="out-save">TXTを保存</button>
+    </div>
+  </div>
+</dialog>
 <noscript>このアプリではJavaScriptを有効にしてください。</noscript>
 </body></html>
